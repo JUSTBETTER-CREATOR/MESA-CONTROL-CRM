@@ -138,6 +138,14 @@ async function enterApp(user) {
 
 function bindTabs() {
   $$('.tab').forEach(b => b.onclick = async () => {
+    if (isCPROArea() && !isGlobal()) {
+      if (b.dataset.view === 'actividad' || b.dataset.view === 'tiendas-cero') {
+        return openCPROBitacora(true);
+      }
+      if (b.dataset.view === 'seguimiento') {
+        return openCPROBitacora(true);
+      }
+    }
     $$('.tab').forEach(x => x.classList.remove('active'));
     b.classList.add('active');
     $$('.view').forEach(v => v.classList.remove('active'));
@@ -879,6 +887,28 @@ let liveUserFilter = 'ALL';
 const isGlobal = () => normalize(currentAnalyst?.rol) === 'GLOBAL' || currentAnalyst?.es_global === true;
 const isSupervisor = () => ['SUPERVISOR','ADMIN_AREA','GLOBAL'].includes(normalize(currentAnalyst?.rol));
 const isMesa = () => currentAnalyst?.es_mesa === true || normalize(currentAnalyst?.area_clave) === 'MESA_CONTROL';
+const isCPROArea = () => normalize(activeAreaKey) === 'CPRO';
+
+function setTabHidden(selector, hidden) {
+  const el = document.querySelector(selector);
+  if (!el) return;
+  el.style.display = hidden ? 'none' : '';
+  el.classList.toggle('hidden', hidden);
+}
+
+async function openCPROBitacora(startNew = true) {
+  const marTab = document.querySelector('.tab[data-view="mar-ayuda"]');
+  const marView = $('#view-mar-ayuda');
+  if (!marTab || !marView) return false;
+  $$('.tab').forEach(x => x.classList.remove('active'));
+  marTab.classList.add('active');
+  $$('.view').forEach(v => v.classList.remove('active'));
+  marView.classList.add('active');
+  if (window.CPROControl?.openBitacora) {
+    await window.CPROControl.openBitacora(startNew);
+  }
+  return true;
+}
 
 function areaQuery(q) {
   return activeAreaId ? q.eq('area_id', activeAreaId) : q;
@@ -896,11 +926,30 @@ function applyRoleUI() {
   $('#announcementComposer')?.classList.toggle('hidden', !isSupervisor());
   $('#globalAnnouncementWrap')?.classList.toggle('hidden', !isGlobal());
   $('#globalAreaWrap')?.classList.toggle('hidden', !isGlobal());
-  // Ingrid observa la operación global; no registra actividades como integrante de un área.
   const activityTab = document.querySelector('.tab[data-view="actividad"]');
+  const followupTab = document.querySelector('.tab[data-view="seguimiento"]');
+  const zeroTab = document.querySelector('#zeroStoresTab');
   if (activityTab) activityTab.classList.toggle('admin-hidden', isGlobal());
   $('#finishMine')?.classList.toggle('hidden', isGlobal());
   $('#quickActivityCreateWrap')?.classList.toggle('hidden', isGlobal());
+
+  if (isCPROArea() && !isGlobal()) {
+    setTabHidden('.tab[data-view="actividad"]', true);
+    setTabHidden('#zeroStoresTab', true);
+    if (followupTab) followupTab.textContent = '📝 Bitácora CPRO';
+    if ($('#view-actividad')) $('#view-actividad').classList.add('hidden');
+    if ($('#view-tiendas-cero')) $('#view-tiendas-cero').classList.add('hidden');
+    const activeView = document.querySelector('.tab.active')?.dataset.view;
+    if (activeView === 'actividad' || activeView === 'tiendas-cero') {
+      followupTab?.click();
+    }
+  } else {
+    setTabHidden('.tab[data-view="actividad"]', isGlobal());
+    setTabHidden('#zeroStoresTab', false);
+    if (followupTab) followupTab.textContent = '📋 Registrar seguimiento';
+    $('#view-actividad')?.classList.remove('hidden');
+    $('#view-tiendas-cero')?.classList.remove('hidden');
+  }
 }
 
 async function enterApp(user) {
@@ -1192,6 +1241,7 @@ async function addActivityCatalog(){
 }
 
 async function startActivity(){
+  if(isCPROArea()) return openCPROBitacora(true);
   if(isGlobal()) return toast('La vista GLOBAL es de consulta');
   const btn=$('#startActivity');
   const typeVal=selectedActivityType?.id || $('#activityType').value;
@@ -1277,6 +1327,7 @@ async function publishAnnouncement(){
 async function closeAnnouncement(id){if(!isSupervisor())return;const {error}=await sb.from('anuncios').update({activo:false}).eq('id',id);if(error)return toast('No pude cerrar: '+error.message);toast('Anuncio cerrado');await renderAnnouncements()}
 
 async function saveFollowup(){
+  if(isCPROArea()) return openCPROBitacora(true);
   if(!selectedFuPerson)return toast('Selecciona un promotor');if(isGlobal())return toast('La vista GLOBAL es de consulta');const check=await sb.from('personas').select('activo,estatus').eq('id',selectedFuPerson.id).maybeSingle();if(check.error||!check.data||check.data.activo!==true||normalize(check.data.estatus)!=='ACTIVO')return toast('La persona ya no está activa o no se pudo validar su estatus.');const btn=$('#saveFollowup');setBusy(btn,true,'Guardando...');const det=detFromText($('#fuStore').value)||selectedFuPerson.determinante||null,region=$('#fuRegion').value||selectedFuPerson.region||null;const payload={analista_id:currentAnalyst.id,tipo_seguimiento_id:$('#fuType').value||null,determinante:det,region,motivo:$('#fuReason').value.trim()||null,comentario:$('#fuComment').value.trim()||null,fecha:new Date().toISOString(),area_id:activeAreaId};const {data:seg,error}=await sb.from('seguimientos').insert(payload).select().single();if(error){setBusy(btn,false);return toast('No pude guardar: '+error.message)}await sb.from('seguimiento_personas').insert({seguimiento_id:seg.id,persona_id:selectedFuPerson.id});for(const file of [...$('#fuEvidence').files]){const safe=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');const path=`${activeAreaKey||'AREA'}/${seg.id}/${crypto.randomUUID()}-${safe}`;const up=await sb.storage.from('evidencias').upload(path,file,{upsert:false,contentType:file.type||undefined});if(up.error){toast('No pude subir '+file.name);continue}await sb.from('evidencias').insert({seguimiento_id:seg.id,nombre_archivo:file.name,ruta_archivo:path,tipo_archivo:file.type||null})}setBusy(btn,false);toast('Seguimiento guardado');$('#fuReason').value='';$('#fuComment').value='';$('#fuEvidence').value='';$('#fuPerson').value='';selectedFuPerson=null;await renderAll();
 }
 
