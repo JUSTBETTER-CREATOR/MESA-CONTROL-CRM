@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="theme-habitos.css?v=20261106v6c" />
   <link rel="stylesheet" href="metas-cumplimiento.css?v=20261105" />
 
+  <link rel="stylesheet" href="cpro-control.css?v=20261202" />
 </head>
 <body>
   <div class="bg-grid"></div>
@@ -56,6 +57,7 @@
       <button class="tab" data-view="actividad">▶ Nueva actividad</button>
       <button class="tab" data-view="seguimiento">📋 Registrar seguimiento</button>
       <button class="tab" data-view="promotor">👤 Seguimientos por promotor</button>
+      <button class="tab hidden" data-view="mar-ayuda" id="mcproTab" style="display:none">CONTROL CPRO</button>
       <button class="tab" data-view="tiendas-cero" id="zeroStoresTab">🚨 TIENDAS EN 0</button>
 <button class="tab" data-view="estadisticas">📊 Estadísticas</button>
       <button class="tab" data-view="ranking">🏆 Ranking actividades</button>
@@ -446,6 +448,7 @@
           </div>
         </div>
       </section>
+      <section class="view" id="view-mar-ayuda"></section>
     </main>
 
     <datalist id="storesList"></datalist>
@@ -470,7 +473,7 @@
 
   <script src="config.js"></script>
   <script src="assets/catalogs.js"></script>
-  <script src="app.js?v=20261019buddy"></script>
+  <script src="app.js?v=20261202cpro"></script>
   <script src="lisset-coordinacion-v2.js?v=20261102a"></script>
   <script src="reports-v3.js?v=20261102a"></script>
   <script src="cuadro-actividades-v4.js?v=20261102a"></script>
@@ -2445,5 +2448,6 @@
 })();
 </script>
 
+<script src="cpro-control.js?v=20261202"></script>
 </body>
 </html>

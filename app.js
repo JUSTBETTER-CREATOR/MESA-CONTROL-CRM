@@ -829,15 +829,14 @@ async function uploadAttendance() {
         estatus:normalize(m['ESTATUS']) || 'ACTIVO',
         determinante:det || null,
         region:normalize(m['REGION']) || null,
-        origen:'ASISTENCIA', activo:true,
+        origen:'ASISTENCIA', activo:normalize(m['ESTATUS']) === 'ACTIVO',
         updated_at:new Date().toISOString()
       };
       item.clave = personKey({name:item.nombre_completo,user:item.usuario_fico,store:item.determinante});
       next.push(item);
     }
     if (!next.length) throw new Error('No encontré NOMBRE COMPLETO');
-    const off = await sb.from('personas').update({activo:false,updated_at:new Date().toISOString()}).eq('origen','ASISTENCIA');
-    if (off.error) throw off.error;
+    // No se desactivan todas las personas por ausencia de una fila; solo se aplican estatus explícitos.
     for (const part of chunks(next)) {
       const r = await sb.from('personas').upsert(part,{onConflict:'clave'});
       if (r.error) throw r.error;
@@ -1112,7 +1111,7 @@ async function loadCatalogs() {
   let aQ = sb.from('tipos_actividad').select('*').eq('activo',true).order('nombre');
   if (activeAreaId) aQ=aQ.eq('area_id',activeAreaId);
   const [pRes,sRes,aRes,fRes]=await Promise.all([
-    sb.from('personas').select('*').eq('estatus','ACTIVO').order('nombre_completo').range(0,4999),
+    fetchActivePeople(),
     sb.from('tiendas').select('*').order('determinante').range(0,4999),
     aQ,
     sb.from('tipos_seguimiento').select('*').eq('activo',true).order('nombre')
@@ -1278,7 +1277,7 @@ async function publishAnnouncement(){
 async function closeAnnouncement(id){if(!isSupervisor())return;const {error}=await sb.from('anuncios').update({activo:false}).eq('id',id);if(error)return toast('No pude cerrar: '+error.message);toast('Anuncio cerrado');await renderAnnouncements()}
 
 async function saveFollowup(){
-  if(!selectedFuPerson)return toast('Selecciona un promotor');if(isGlobal())return toast('La vista GLOBAL es de consulta');const btn=$('#saveFollowup');setBusy(btn,true,'Guardando...');const det=detFromText($('#fuStore').value)||selectedFuPerson.determinante||null,region=$('#fuRegion').value||selectedFuPerson.region||null;const payload={analista_id:currentAnalyst.id,tipo_seguimiento_id:$('#fuType').value||null,determinante:det,region,motivo:$('#fuReason').value.trim()||null,comentario:$('#fuComment').value.trim()||null,fecha:new Date().toISOString(),area_id:activeAreaId};const {data:seg,error}=await sb.from('seguimientos').insert(payload).select().single();if(error){setBusy(btn,false);return toast('No pude guardar: '+error.message)}await sb.from('seguimiento_personas').insert({seguimiento_id:seg.id,persona_id:selectedFuPerson.id});for(const file of [...$('#fuEvidence').files]){const safe=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');const path=`${activeAreaKey||'AREA'}/${seg.id}/${crypto.randomUUID()}-${safe}`;const up=await sb.storage.from('evidencias').upload(path,file,{upsert:false,contentType:file.type||undefined});if(up.error){toast('No pude subir '+file.name);continue}await sb.from('evidencias').insert({seguimiento_id:seg.id,nombre_archivo:file.name,ruta_archivo:path,tipo_archivo:file.type||null})}setBusy(btn,false);toast('Seguimiento guardado');$('#fuReason').value='';$('#fuComment').value='';$('#fuEvidence').value='';$('#fuPerson').value='';selectedFuPerson=null;await renderAll();
+  if(!selectedFuPerson)return toast('Selecciona un promotor');if(isGlobal())return toast('La vista GLOBAL es de consulta');const check=await sb.from('personas').select('activo,estatus').eq('id',selectedFuPerson.id).maybeSingle();if(check.error||!check.data||check.data.activo!==true||normalize(check.data.estatus)!=='ACTIVO')return toast('La persona ya no está activa o no se pudo validar su estatus.');const btn=$('#saveFollowup');setBusy(btn,true,'Guardando...');const det=detFromText($('#fuStore').value)||selectedFuPerson.determinante||null,region=$('#fuRegion').value||selectedFuPerson.region||null;const payload={analista_id:currentAnalyst.id,tipo_seguimiento_id:$('#fuType').value||null,determinante:det,region,motivo:$('#fuReason').value.trim()||null,comentario:$('#fuComment').value.trim()||null,fecha:new Date().toISOString(),area_id:activeAreaId};const {data:seg,error}=await sb.from('seguimientos').insert(payload).select().single();if(error){setBusy(btn,false);return toast('No pude guardar: '+error.message)}await sb.from('seguimiento_personas').insert({seguimiento_id:seg.id,persona_id:selectedFuPerson.id});for(const file of [...$('#fuEvidence').files]){const safe=file.name.replace(/[^a-zA-Z0-9._-]/g,'_');const path=`${activeAreaKey||'AREA'}/${seg.id}/${crypto.randomUUID()}-${safe}`;const up=await sb.storage.from('evidencias').upload(path,file,{upsert:false,contentType:file.type||undefined});if(up.error){toast('No pude subir '+file.name);continue}await sb.from('evidencias').insert({seguimiento_id:seg.id,nombre_archivo:file.name,ruta_archivo:path,tipo_archivo:file.type||null})}setBusy(btn,false);toast('Seguimiento guardado');$('#fuReason').value='';$('#fuComment').value='';$('#fuEvidence').value='';$('#fuPerson').value='';selectedFuPerson=null;await renderAll();
 }
 
 async function renderRecentFollowups(){let q=sb.from('seguimientos').select('id,fecha,determinante,region,motivo,analistas(nombre),tipos_seguimiento(nombre),seguimiento_personas(personas(nombre_completo))').order('fecha',{ascending:false}).limit(10);if(activeAreaId)q=q.eq('area_id',activeAreaId);const {data,error}=await q;if(error)return;$('#recentFollowups').innerHTML=(data||[]).map(x=>{const names=(x.seguimiento_personas||[]).map(p=>p.personas?.nombre_completo).filter(Boolean).join(', '),n=x.analistas?.nombre||'';return `<div class="event analyst-event" style="${analystVars(n)}"><div class="row"><b>${esc(names||'Promotor')} · ${esc(x.tipos_seguimiento?.nombre||'SEGUIMIENTO')}</b><small>${fmt(x.fecha)}</small></div><small><span class="analyst-dot"></span>${esc(n)} · ${esc(x.determinante||x.region||'')}</small></div>`}).join('')||'<div class="empty">Sin seguimientos todavía.</div>'}
@@ -1437,5 +1436,22 @@ async function renderConnected() {
 }
 
 function subscribeRealtime(){if(realtimeChannel)sb.removeChannel(realtimeChannel);realtimeChannel=sb.channel('better-control-live').on('postgres_changes',{event:'*',schema:'public',table:'actividades'},async()=>{await renderLive();await renderRecentActivities();await renderDailyKpis();if($('#view-ranking')?.classList.contains('active'))await renderRanking()}).on('postgres_changes',{event:'*',schema:'public',table:'seguimientos'},async()=>{await renderRecentFollowups();if(selectedPromoter)await renderPromoter()}).on('postgres_changes',{event:'*',schema:'public',table:'anuncios'},renderAnnouncements).on('postgres_changes',{event:'*',schema:'public',table:'crm_presence'},async()=>{if($('#view-conectados')?.classList.contains('active'))await renderConnected()}).subscribe()}
+
+
+// CPRO: catálogo activo paginado. BAJA no se borra: su expediente histórico se conserva.
+async function fetchActivePeople(){
+  const all=[];for(let i=0;;i+=500){const r=await sb.from('personas').select('*').eq('estatus','ACTIVO').eq('activo',true).order('id').range(i,i+499);if(r.error)return r;all.push(...(r.data||[]));if((r.data||[]).length<500)break;}
+  all.sort((a,b)=>String(a.nombre_completo).localeCompare(String(b.nombre_completo),'es'));return {data:all,error:null};
+}
+let cproPeopleRefreshRunning=false;
+async function refreshCproActivePeople(){
+  if(!currentUser||normalize(activeAreaKey)!=='CPRO'||cproPeopleRefreshRunning)return;
+  cproPeopleRefreshRunning=true;const id=currentUser.id;try{const r=await fetchActivePeople();if(r.error||currentUser?.id!==id||normalize(activeAreaKey)!=='CPRO')return;people=r.data||[];const ids=new Set(people.map(p=>p.id));
+    if(selectedFuPerson&&!ids.has(selectedFuPerson.id)){selectedFuPerson=null;$('#fuPerson').value='';toast('La persona ya no está activa; se conserva su historial.');}
+    const prior=selectedAssistants.length;selectedAssistants=selectedAssistants.filter(p=>ids.has(p.id));if(prior!==selectedAssistants.length)renderAssistantChips();
+    for(const el of ['#fuPersonResults','#promoterResults','#activityPersonResults'])if($(el))$(el).classList.remove('show');
+  }finally{cproPeopleRefreshRunning=false;}
+}
+setInterval(refreshCproActivePeople,60000);
 
 init();
