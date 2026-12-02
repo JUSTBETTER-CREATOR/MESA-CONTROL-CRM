@@ -138,6 +138,7 @@ async function enterApp(user) {
 
 function bindTabs() {
   $$('.tab').forEach(b => b.onclick = async () => {
+    if (b.dataset.view === 'cpro-captura') return openCPROBitacora(true);
     if (isCPROArea() && !isGlobal()) {
       if (b.dataset.view === 'actividad' || b.dataset.view === 'tiendas-cero') {
         return openCPROBitacora(true);
@@ -901,7 +902,7 @@ async function openCPROBitacora(startNew = true) {
   const marView = $('#view-mar-ayuda');
   if (!marTab || !marView) return false;
   $$('.tab').forEach(x => x.classList.remove('active'));
-  marTab.classList.add('active');
+  (startNew ? document.querySelector('#mcproDirectTab') || marTab : marTab).classList.add('active');
   $$('.view').forEach(v => v.classList.remove('active'));
   marView.classList.add('active');
   if (window.CPROControl?.openBitacora) {
