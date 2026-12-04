@@ -116,6 +116,53 @@
     return allAreas;
   }
 
+  // Cada sesion de BITACORA representa una actividad, aunque tenga varias personas.
+  async function fetchCproSessions(dateStr, people) {
+    const raw = [];
+    for (let offset=0;;offset+=500) {
+      const {data,error} = await sb.rpc('cpro_corte_actividades',{p_fecha:dateStr}).range(offset,offset+499);
+      if(error) throw new Error('Bitácora CPRO: '+error.message);
+      raw.push(...(data||[]));
+      if(!data || data.length<500) break;
+    }
+    const key = v => normalizeC(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+    const sessions = new Map();
+    for(const r of raw) {
+      if(!r.sesion) continue;
+      if(!sessions.has(r.sesion)) sessions.set(r.sesion,[]);
+      sessions.get(r.sesion).push(r);
+    }
+    const result=[];
+    const terminal=new Set(['CUMPLIDO','SIN MEJORA','NO EJECUTADO','RECUPERADO','CERRADO POR BAJA']);
+    for(const [id,rows] of sessions) {
+      const names=[...new Set(rows.map(r=>key(r.ejecuta)).filter(Boolean))];
+      const name=names.length===1?names[0]:'';
+      let matches=people.filter(p=>key(p.nombre)===name && name);
+      if(!matches.length && name) {
+        matches=people.filter(p=>key(p.nombre).split(' ')[0]===name.split(' ')[0]);
+      }
+      // Nunca atribuir una captura manual a otra persona sin coincidencia inequívoca.
+      let person=matches.length===1?matches[0]:null;
+      if(!names.length) {
+        const owners=[...new Set(rows.map(r=>r.capturista_id).filter(Boolean))];
+        if(owners.length===1) person=people.find(p=>p.id===owners[0])||null;
+      }
+      if(!person) {
+        const label=names.join(' / ')||'SIN EJECUTIVA';
+        const pid='cpro-pendiente:'+label;
+        person=people.find(p=>p.id===pid);
+        if(!person){person={id:pid,nombre:label+' (REVISAR IDENTIDAD)',rol:'USUARIO'};people.push(person);}
+      }
+      const unique=(field)=>[...new Set(rows.map(r=>String(r[field]||'').trim()).filter(Boolean))].join(' / ');
+      const closed=rows.every(r=>terminal.has(key(r.estado)));
+      result.push({id:'cpro:'+id,analista_id:person.id,estatus:closed?'FINALIZADA':'EN_CURSO',
+        actividad_manual:'CPRO · '+(unique('tipo')||'INTERVENCIÓN'),
+        notas:[unique('tienda'),unique('problema'),unique('estrategia'),unique('estado'),unique('resultado')].filter(Boolean).join(' | '),
+        inicio:null,fin:null,cpro_session:true});
+    }
+    return result;
+  }
+
   async function fetchAreaData(dateStr, area) {
     const {start,end} = mexicoDateRange(dateStr);
 
@@ -139,11 +186,12 @@
     if (peopleRes.error) throw peopleRes.error;
     if (activitiesRes.error) throw activitiesRes.error;
 
-    return {
-      area,
-      people: peopleRes.data || [],
-      activities: activitiesRes.data || []
-    };
+    const people = peopleRes.data || [];
+    const activities = activitiesRes.data || [];
+    if (normalizeC(area.clave) === 'CPRO') {
+      activities.push(...await fetchCproSessions(dateStr,people));
+    }
+    return {area,people,activities};
   }
 
   function summarizeRows(area, people, activities) {
@@ -161,9 +209,10 @@
       const totalMinutes = done.reduce(
         (sum,x) => sum + minutesBetween(x.inicio,x.fin), 0
       );
-      const averageMinutes = done.length
-        ? Math.round(totalMinutes / done.length)
-        : 0;
+      const timedDone=done.filter(x=>!x.cpro_session);
+      const averageMinutes = rows.some(x=>x.cpro_session)
+        ? (timedDone.length ? Math.round(totalMinutes / timedDone.length) : '')
+        : (done.length ? Math.round(totalMinutes / done.length) : 0);
 
       return {
         AREA: area?.nombre || 'SIN ÁREA',
@@ -173,7 +222,7 @@
         'ACTIVIDADES FINALIZADAS': done.length,
         'ACTIVIDADES EN CURSO': live.length,
         'TIEMPO (MIN)': averageMinutes,
-        OBSERVACIONES: buildObservations(rows)
+        OBSERVACIONES: buildObservations(rows) + (rows.some(x=>x.cpro_session) ? " | BITÁCORA: sin duración registrada" : "")
       };
     });
   }
