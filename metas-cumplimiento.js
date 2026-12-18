@@ -46,42 +46,56 @@
     tab.classList.toggle('hidden',!isAllowed());
   }
 
-  async function loadAreas() {
-    if(!isAllowed()) return;
-    const sel=$m('#metasArea'); if(!sel)return;
-
-    if(isCoord()) {
-      let areas=[];
-      try { if(Array.isArray(crmAreas)&&crmAreas.length) areas=crmAreas.filter(a=>a.activo!==false); } catch {}
-      if(!areas.length){
-        const {data,error}=await sb.from('areas').select('id,clave,nombre,orden,activo').eq('activo',true).order('orden');
-        if(error) throw error;
-        areas=data||[];
-      }
-      metaAreas=areas;
-      sel.innerHTML=areas.map(a=>`<option value="${a.id}">${escM(a.nombre)}</option>`).join('');
-      const preferred = (typeof activeAreaId!=='undefined' && activeAreaId) ? activeAreaId : areas[0]?.id;
-      if(preferred && [...sel.options].some(o=>o.value===preferred)) sel.value=preferred;
-      sel.disabled=false;
-      $m('#metasPermissionBadge').textContent='COORDINACIÓN · TODAS LAS ÁREAS';
-    } else {
-      const id=currentAnalyst?.area_id;
-      const name=currentAnalyst?.area_nombre || (typeof activeAreaName!=='undefined'?activeAreaName:'MI ÁREA');
-      metaAreas=[{id,nombre:name}];
-      sel.innerHTML=`<option value="${id||''}">${escM(name)}</option>`;
-      sel.disabled=true;
-      $m('#metasPermissionBadge').textContent='SUPERVISIÓN · '+String(name||'').toUpperCase();
+  let revision=0, loaded='', saving=false, lastSession='';
+  const session=()=>typeof currentAnalyst!=='undefined' && currentAnalyst && isAllowed()
+    ? JSON.stringify([currentAnalyst.id,currentAnalyst.area_id,isCoord()]) : '';
+  const globalSelect=()=>$m('#globalAreaSelect');
+  const selected=()=>isCoord()
+    ? String(globalSelect()?.value || (typeof activeAreaId!=='undefined' && activeAreaId) || '')
+    : String(currentAnalyst?.area_id||'');
+  const stamp=()=>JSON.stringify([session(),selected(),$m('#metasFecha')?.value]);
+  const matches=()=>!!session() && loaded===stamp() && $m('#metasArea')?.value===selected();
+  function buttons(){
+    for(const id of ['#metasSaveBtn','#metasExcelBtn']){
+      const btn=$m(id);
+      if(btn)btn.disabled=saving || !matches() || !currentMetaRows.length;
     }
   }
-
-  async function loadTable() {
-    if(!isAllowed()) return;
-    const date=$m('#metasFecha')?.value;
-    const areaId=$m('#metasArea')?.value;
-    if(!date||!areaId) return;
-
+  function clearRows(){
+    loaded='';currentMetaRows=[];buttons();
+    $m('#metasBody')?.replaceChildren();
+    updateSummary();
+  }
+  function syncAreas(){
+    const sel=$m('#metasArea'), top=globalSelect();
+    if(!sel || !session())return false;
+    if(isCoord()){
+      metaAreas=Array.from(top?.options||[],o=>({id:o.value,nombre:o.textContent}))
+        .filter(a=>a.id);
+      if(!metaAreas.length && typeof crmAreas!=='undefined')
+        metaAreas=(crmAreas||[]).filter(a=>a.activo!==false);
+    }else{
+      metaAreas=[{id:currentAnalyst.area_id,nombre:currentAnalyst.area_nombre||'MI ÁREA'}];
+    }
+    const key=JSON.stringify(metaAreas);
+    if(sel.dataset.areas!==key || sel.options.length!==metaAreas.length){
+      sel.replaceChildren(...metaAreas.map(a=>new Option(a.nombre,a.id)));
+      sel.dataset.areas=key;
+    }
+    sel.value=selected();
+    sel.disabled=!isCoord();
+    $m('#metasPermissionBadge').textContent=isCoord()?'COORDINACIÓN · TODAS LAS ÁREAS':'SUPERVISIÓN · '+metaAreas[0].nombre;
+    return !!sel.value;
+  }
+  async function loadTable(){
+    const request=++revision;
+    clearRows();
+    if(!session())return;
+    if(!syncAreas())return setStatus('Selecciona un área en el encabezado del CRM.','error');
+    const date=$m('#metasFecha')?.value,areaId=selected(),key=stamp();
+    if(!date)return setStatus('Selecciona una fecha.');
     setStatus('Calculando resultados...');
-
+    try{
     const {start,end}=rangeMX(date);
     const [typesRes, metasRes, actsRes]=await Promise.all([
       sb.from('tipos_actividad')
@@ -103,6 +117,7 @@
         .range(0,9999)
     ]);
 
+    if(request!==revision || key!==stamp() || areaId!==$m('#metasArea').value)return;
     if(typesRes.error) return setStatus('Actividades: '+typesRes.error.message,'error');
     if(metasRes.error) return setStatus('Metas: '+metasRes.error.message,'error');
     if(actsRes.error) return setStatus('Resultados: '+actsRes.error.message,'error');
@@ -121,8 +136,13 @@
       return {id:t.id,nombre:t.nombre,meta,result,pct};
     });
 
+    loaded=key;
     renderTable();
+    buttons();
     setStatus(`Actualizado · ${currentMetaRows.length} actividades autorizadas.`,'ok');
+    }catch(err){
+      if(request===revision){clearRows();setStatus('Error al cargar metas. '+err.message,'error');}
+    }
   }
 
   function renderTable() {
@@ -166,7 +186,8 @@
   }
 
   async function saveMetas() {
-    if(!isAllowed()) return;
+    if(!matches() || saving || !currentMetaRows.length)return;
+    const savedKey=loaded; saving=true;buttons();
     const date=$m('#metasFecha')?.value;
     const areaId=$m('#metasArea')?.value;
     if(!date||!areaId) return;
@@ -184,13 +205,18 @@
       updated_at:new Date().toISOString()
     }));
 
-    const {error}=await sb.from('metas_actividad')
-      .upsert(payload,{onConflict:'area_id,tipo_actividad_id,fecha'});
-
-    if(btn){btn.disabled=false;btn.textContent=old||'💾 Guardar metas';}
-    if(error) return setStatus('No pude guardar metas: '+error.message,'error');
-    setStatus('Metas guardadas correctamente.','ok');
-    await loadTable();
+    try{
+      const {error}=await sb.from('metas_actividad')
+        .upsert(payload,{onConflict:'area_id,tipo_actividad_id,fecha'});
+      if(error)throw error;
+      if(matches() && loaded===savedKey)setStatus('Metas guardadas correctamente.','ok');
+    }catch(err){
+      if(matches() && loaded===savedKey)setStatus('No pude guardar metas. '+err.message,'error');
+    }finally{
+      saving=false;
+      if(btn)btn.textContent=old||'Guardar metas';
+      buttons();
+    }
   }
 
   function sheetName(name) {
@@ -198,7 +224,7 @@
   }
 
   function exportExcel() {
-    if(!isAllowed() || !window.XLSX) return;
+    if(!matches() || !window.XLSX) return;
     const date=$m('#metasFecha')?.value;
     const areaSel=$m('#metasArea');
     const areaName=areaSel?.selectedOptions?.[0]?.textContent || 'AREA';
@@ -254,39 +280,40 @@
     setStatus('Excel descargado correctamente.','ok');
   }
 
-  function bind() {
-    setTabVisibility();
-    if(!isAllowed()) return;
-
-    const date=$m('#metasFecha');
-    if(date && !date.value) date.value=todayMX();
-
-    $m('#metasTab')?.addEventListener('click',()=>setTimeout(loadTable,50));
-    $m('#metasFecha')?.addEventListener('change',loadTable);
-    $m('#metasArea')?.addEventListener('change',loadTable);
+  function boot(){
+    const sel=$m('#metasArea'), top=globalSelect(), fecha=$m('#metasFecha');
+    if(!sel || !fecha)return;
+    function profile(){
+      const now=session();
+      if(now===lastSession)return;
+      lastSession=now; ++revision; clearRows();
+      sel.replaceChildren();delete sel.dataset.areas;
+      setTabVisibility();
+      if(!now)return;
+      fecha.value=todayMX();
+      loadTable();
+    }
+    function profileOrArea(){
+      if(session()!==lastSession)return profile();
+      if(session() && (sel.value!==selected() || (isCoord() && sel.disabled)))loadTable();
+    }
+    top?.addEventListener('change',()=>{if(isCoord())loadTable()});
+    if(top)new MutationObserver(profileOrArea).observe(top,{childList:true});
+    sel.addEventListener('change',()=>{
+      if(!isCoord())return loadTable();
+      if(top && top.value!==sel.value && Array.from(top.options).some(o=>o.value===sel.value)){
+        top.value=sel.value;
+        top.dispatchEvent(new Event('change',{bubbles:true}));
+      }else loadTable();
+    });
+    $m('#metasTab')?.addEventListener('click',loadTable);
+    fecha.addEventListener('change',loadTable);
     $m('#metasRefreshBtn')?.addEventListener('click',loadTable);
     $m('#metasSaveBtn')?.addEventListener('click',saveMetas);
     $m('#metasExcelBtn')?.addEventListener('click',exportExcel);
+    profile();
+    setInterval(profile,800);
   }
-
-  async function boot() {
-    let tries=0;
-    const timer=setInterval(async()=>{
-      tries++;
-      try{
-        if(typeof currentAnalyst!=='undefined' && currentAnalyst){
-          clearInterval(timer);
-          setTabVisibility();
-          if(!isAllowed()) return;
-          await loadAreas();
-          bind();
-          await loadTable();
-        }
-      }catch(e){console.warn('Metas y cumplimiento:',e);}
-      if(tries>60)clearInterval(timer);
-    },400);
-  }
-
-  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot);
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);
   else boot();
 })();
